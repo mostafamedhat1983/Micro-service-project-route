@@ -1,0 +1,8 @@
+# Allow-list: ignore everything, then let in only what the images need.
+*
+!docker
+!frontend
+!scripts/test.sh
+!services
+!tests
+**/node_modules
