@@ -1,0 +1,145 @@
+name: microshop
+
+# Security and reliability settings shared by the 5 Node services.
+x-service: &service
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+  restart: unless-stopped
+  init: true
+  mem_limit: 256m
+  pids_limit: 100
+
+x-wait-for-data: &wait-for-data
+  postgres: { condition: service_healthy }
+  redis: { condition: service_healthy }
+
+services:
+  gateway:
+    <<: *service
+    image: ${REGISTRY:-local}/microshop-gateway:${IMAGE_TAG:-dev}
+    build: { context: ., target: gateway, args: { SERVICE: gateway } }
+    ports: ["8080:8080"]          # the only published port in this file
+    environment:
+      PORT: "8080"
+      USER_SERVICE_URL: http://user-service:3001
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      ORDER_SERVICE_URL: http://order-service:3003
+      NOTIFICATION_SERVICE_URL: http://notification-service:3004
+    secrets: [jwt_secret, internal_token, redis_password]
+    networks: [edge, app, cache]
+    depends_on:
+      redis: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+      product-service: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+      notification-service: { condition: service_healthy }
+
+  user-service:
+    <<: *service
+    image: ${REGISTRY:-local}/microshop-user-service:${IMAGE_TAG:-dev}
+    build: { context: ., target: service, args: { SERVICE: user-service } }
+    environment: { PORT: "3001", DB_NAME: users_db, ADMIN_EMAIL: admin@shop.local }
+    secrets: [jwt_secret, internal_token, admin_password, db_password, redis_password]
+    networks: [app, cache, db]
+    depends_on: *wait-for-data
+
+  product-service:
+    <<: *service
+    image: ${REGISTRY:-local}/microshop-product-service:${IMAGE_TAG:-dev}
+    build: { context: ., target: service, args: { SERVICE: product-service } }
+    environment: { PORT: "3002", DB_NAME: products_db }
+    secrets: [internal_token, db_password, redis_password]
+    networks: [app, cache, db]
+    depends_on: *wait-for-data
+
+  order-service:
+    <<: *service
+    image: ${REGISTRY:-local}/microshop-order-service:${IMAGE_TAG:-dev}
+    build: { context: ., target: service, args: { SERVICE: order-service } }
+    environment:
+      PORT: "3003"
+      DB_NAME: orders_db
+      PRODUCT_SERVICE_URL: http://product-service:3002
+    secrets: [internal_token, db_password, redis_password]
+    networks: [app, cache, db]
+    depends_on: *wait-for-data
+
+  notification-service:
+    <<: *service
+    image: ${REGISTRY:-local}/microshop-notification-service:${IMAGE_TAG:-dev}
+    build: { context: ., target: service, args: { SERVICE: notification-service } }
+    environment: { PORT: "3004", DB_NAME: notifications_db }
+    secrets: [internal_token, db_password, redis_password]
+    networks: [app, cache, db]
+    depends_on: *wait-for-data
+
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    user: "70:70"                 # the postgres user in the Alpine image
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,uid=70,gid=70,mode=0770,size=1m
+    shm_size: 128m
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks: [db]
+    healthcheck:
+      # A real query. pg_isready says "ready" even when the database is missing.
+      test: ["CMD-SHELL", "psql -h 127.0.0.1 -U app -d notifications_db -c 'SELECT 1'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:8-alpine}
+    user: "999:1000"              # the redis user in the Alpine image
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,uid=999,gid=1000,mode=0700,size=1m"]
+    restart: unless-stopped
+    # The password goes into a config file in memory. As a command-line
+    # argument it would be visible in "docker inspect" and "ps".
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        umask 077
+        printf 'requirepass %s\nappendonly yes\ndir /data\n' "$$(cat /run/secrets/redis_password)" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
+    secrets: [redis_password]
+    volumes: ["redisdata:/data"]
+    networks: [cache]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+networks:
+  edge: {}                        # the only network with a route to the outside
+  app: { internal: true }         # gateway <-> services
+  cache: { internal: true }       # everyone who needs Redis
+  db: { internal: true }          # services <-> Postgres (the gateway is not here)
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+
+secrets:
+  db_password: { file: ./secrets/db_password }
+  redis_password: { file: ./secrets/redis_password }
+  jwt_secret: { file: ./secrets/jwt_secret }
+  internal_token: { file: ./secrets/internal_token }
+  admin_password: { file: ./secrets/admin_password }
