@@ -1,0 +1,25 @@
+# Runs scripts/test.sh inside the Docker networks, so Postgres, Redis and
+# product-service never need a published port.
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm --build tests
+services:
+  tests:
+    image: local/microshop-tests:dev
+    build: { context: ., target: tests }
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      PRODUCT_DIRECT_URL: http://product-service:3002
+      ADMIN_EMAIL: admin@shop.local
+    secrets: [db_password, redis_password, admin_password]
+    networks: [app, cache, db]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      gateway: { condition: service_healthy }
+    command:
+      - bash
+      - -c
+      - |
+        export ADMIN_PASSWORD="$$(cat /run/secrets/admin_password)"
+        export REDIS_URL="redis://:$$(cat /run/secrets/redis_password)@redis:6379"
+        export DATABASE_BASE_URL="postgres://app:$$(cat /run/secrets/db_password)@postgres:5432"
+        exec bash /app/scripts/test.sh
