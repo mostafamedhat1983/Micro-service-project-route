@@ -1,0 +1,24 @@
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: Block secrets before they are committed
+        entry: gitleaks git --pre-commit --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+      - id: hadolint
+        name: Lint the Dockerfile
+        entry: hadolint
+        language: system
+        files: ^Dockerfile$
+      - id: actionlint
+        name: Lint the workflows
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/
+      - id: checks
+        name: All static checks (before push)
+        entry: scripts/checks.sh
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
