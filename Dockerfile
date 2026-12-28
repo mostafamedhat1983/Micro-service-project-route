@@ -7,7 +7,7 @@ FROM node:24-trixie-slim AS deps
 ARG SERVICE
 WORKDIR /app
 COPY services/${SERVICE}/package.json services/${SERVICE}/package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm install --no-save --ignore-scripts lodash@4.17.11
 
 # ---- Stage 2: runtime (distroless: no shell, no npm, no package manager) ----
 FROM gcr.io/distroless/nodejs24-debian13:nonroot AS service
