@@ -77,7 +77,7 @@ services:
     depends_on: *wait-for-data
 
   postgres:
-    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    image: ${POSTGRES_IMAGE:-postgres:19-alpine}
     user: "70:70"                 # the postgres user in the Alpine image
     read_only: true
     cap_drop: [ALL]
