@@ -31,7 +31,7 @@ flowchart TB
 
 With Docker Compose the picture is the same, but without Traefik: the browser talks directly to the gateway on port 8080.
 
-| Decision | Why | Alternative I considered |
+| Decision | Why | Alternative |
 |---|---|---|
 | Distroless runtime images | No shell or package manager for an attacker to use | Alpine: small, but it has a shell and uses musl |
 | One Dockerfile for five services | They are built the same way, so a fix happens once | Five files: better if services had different languages or owners |
@@ -309,4 +309,6 @@ helm install monitoring kube-prometheus-stack \
 
 ## 10. AI assistance
 
-I used Claude to help design and write the configuration, the scripts and this documentation, and to review problems. I ran every step myself, checked the results with the tests and scans above, and can explain each decision.
+I used Claude heavily. I set the requirements, such as distroless images, non-root containers and the same security rules in Kubernetes. Claude wrote most of the configuration, the scripts and the first draft of this documentation.
+
+I ran the steps on my own machine and checked the results with the tests, scans and screenshots above.
