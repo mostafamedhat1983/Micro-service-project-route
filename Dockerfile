@@ -3,7 +3,7 @@
 #   docker build --target gateway --build-arg SERVICE=gateway      -t gateway .
 
 # ---- Stage 1: install dependencies (npm and a shell exist only here) ----
-FROM node:24-trixie-slim AS deps
+FROM node:26-trixie-slim AS deps
 ARG SERVICE
 WORKDIR /app
 COPY services/${SERVICE}/package.json services/${SERVICE}/package-lock.json ./
@@ -30,7 +30,7 @@ ENV FRONTEND_DIR=/app/frontend
 COPY frontend ./frontend
 
 # ---- Test runner: used locally and in CI, never pushed ----
-FROM node:24-trixie-slim AS tests
+FROM node:26-trixie-slim AS tests
 WORKDIR /app/tests
 COPY tests/package.json tests/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
