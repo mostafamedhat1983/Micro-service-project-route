@@ -1,0 +1,164 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read          # default for every job; jobs ask for more if needed
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_TAG: ${{ github.sha }}
+  SERVICES: gateway user-service product-service order-service notification-service
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0              # gitleaks needs the full history
+          persist-credentials: false
+      - name: Install pinned tools
+        run: |
+          ./scripts/install-tools.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: ./scripts/checks.sh
+
+  build-test-scan-push:
+    needs: static-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write                 # push to GHCR
+      id-token: write                 # keyless signing with cosign
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the registry name (it must be lowercase)
+        run: echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - name: Install pinned tools
+        run: |
+          ./scripts/install-tools.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build the 5 images
+        run: docker compose build
+
+      - name: Start the stack with throwaway secrets
+        run: |
+          ./scripts/gen-secrets.sh
+          docker compose up -d --no-build --wait --wait-timeout 180
+          curl -fsS http://localhost:8080/api/health
+
+      - name: Integration tests
+        run: |
+          # Build only the test image, so the 5 service images stay exactly as built above.
+          docker compose -f docker-compose.yml -f docker-compose.test.yml build tests
+          docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm tests
+
+      - name: Show logs if something failed
+        if: failure()
+        run: docker compose logs --no-color --tail 100
+
+      - name: Scan our images (fails on fixable HIGH or CRITICAL)
+        run: |
+          mkdir -p reports
+          failed=0
+          for s in $SERVICES; do
+            image="$REGISTRY/microshop-$s:$IMAGE_TAG"
+            trivy image --quiet --scanners vuln,secret --format json --output "reports/$s.json" "$image"
+            trivy convert --format table --output "reports/$s.txt" "reports/$s.json"
+            trivy image --quiet --scanners vuln,secret --severity HIGH,CRITICAL \
+              --ignore-unfixed --exit-code 1 "$image" || failed=1
+          done
+          exit "$failed"
+
+      - name: Scan Postgres and Redis (report only, we do not build them)
+        run: |
+          trivy image --quiet --scanners vuln --output reports/postgres.txt postgres:17-alpine
+          trivy image --quiet --scanners vuln --output reports/redis.txt redis:8-alpine
+
+      - name: Keep the scan reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-reports
+          path: reports/
+
+      # ---- From here on, only for main. Everything above has passed. ----
+      - name: Log in to GHCR
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push exactly the images that were tested and scanned
+        if: github.ref == 'refs/heads/main'
+        run: |
+          docker tag postgres:17-alpine "$REGISTRY/microshop-postgres:$IMAGE_TAG"
+          docker tag redis:8-alpine "$REGISTRY/microshop-redis:$IMAGE_TAG"
+          for s in $SERVICES postgres redis; do
+            docker push "$REGISTRY/microshop-$s:$IMAGE_TAG"
+          done
+
+      - name: Create SBOMs and sign
+        if: github.ref == 'refs/heads/main'
+        run: |
+          for s in $SERVICES; do
+            tag="$REGISTRY/microshop-$s:$IMAGE_TAG"
+            ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$tag")   # name@sha256:...
+            trivy image --quiet --format cyclonedx --output "sbom-$s.json" "$tag"
+            cosign sign --yes "$ref"
+            cosign attest --yes --type cyclonedx --predicate "sbom-$s.json" "$ref"
+          done
+
+  deploy:
+    needs: build-test-scan-push
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read                  # pull only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create a temporary Kubernetes cluster
+        run: |
+          kind create cluster --config k8s/kind-config.yaml --wait 120s
+          helm install traefik traefik --repo https://traefik.github.io/charts \
+            --version 43.4.0 -n traefik --create-namespace \
+            -f k8s/traefik-values.yaml --wait --timeout 5m
+      - name: Create the namespace and secrets
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/k8s-secrets.sh
+      - name: Deploy the images from the private registry
+        run: |
+          helm upgrade --install microshop helm/microshop -n microshop \
+            --set image.registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" \
+            --set image.tag="$IMAGE_TAG" --wait --timeout 6m
+      - name: Smoke test through the Ingress, then test the network policies
+        run: |
+          curl -fsS --retry 10 --retry-all-errors --cacert certs/tls.crt \
+            --resolve microshop.localhost:443:127.0.0.1 https://microshop.localhost/api/health
+          ./scripts/netpol-test.sh
+      - name: Show the cluster state if something failed
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl get events -n microshop --sort-by=.lastTimestamp | tail -40
