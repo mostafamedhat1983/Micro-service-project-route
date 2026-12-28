@@ -1,0 +1,13 @@
+# Trimmed kube-prometheus-stack for a laptop.
+grafana:
+  admin:
+    existingSecret: grafana-admin   # never admin/admin
+    userKey: admin-user
+    passwordKey: admin-password
+alertmanager:
+  enabled: false
+prometheus:
+  prometheusSpec:
+    retention: 1d
+    resources:
+      requests: { cpu: 100m, memory: 400Mi }
