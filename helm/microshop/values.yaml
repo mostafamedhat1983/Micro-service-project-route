@@ -1,0 +1,64 @@
+# registry and tag have no safe default: they are passed at install time.
+image:
+  registry: ""        # ghcr.io/your-github-user
+  tag: ""             # git commit SHA
+  pullPolicy: IfNotPresent
+  pullSecret: ghcr-pull
+
+secretName: microshop-secrets   # created by scripts/k8s-secrets.sh, not by Helm
+
+ingress:
+  className: traefik
+  controllerNamespace: traefik
+  host: microshop.localhost
+  tlsSecret: microshop-tls
+
+autoscaling: { minReplicas: 2, maxReplicas: 5, targetCPU: 70 }
+
+resources:
+  requests: { cpu: 50m, memory: 96Mi }
+  limits: { cpu: 500m, memory: 256Mi }
+
+# Each service receives only the secrets it needs.
+services:
+  gateway:
+    port: 8080
+    secrets: [jwt_secret, internal_token, redis_password]
+    env:
+      USER_SERVICE_URL: http://user-service:3001
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      ORDER_SERVICE_URL: http://order-service:3003
+      NOTIFICATION_SERVICE_URL: http://notification-service:3004
+  user-service:
+    port: 3001
+    secrets: [jwt_secret, internal_token, admin_password, db_password, redis_password]
+    env: { DB_NAME: users_db, ADMIN_EMAIL: admin@shop.local }
+  product-service:
+    port: 3002
+    secrets: [internal_token, db_password, redis_password]
+    env: { DB_NAME: products_db }
+  order-service:
+    port: 3003
+    secrets: [internal_token, db_password, redis_password]
+    env: { DB_NAME: orders_db, PRODUCT_SERVICE_URL: http://product-service:3002 }
+  notification-service:
+    port: 3004
+    secrets: [internal_token, db_password, redis_password]
+    env: { DB_NAME: notifications_db }
+
+# Every allowed connection. Anything not listed here is denied.
+flows:
+  - { from: gateway, to: user-service, port: 3001 }
+  - { from: gateway, to: product-service, port: 3002 }
+  - { from: gateway, to: order-service, port: 3003 }
+  - { from: gateway, to: notification-service, port: 3004 }
+  - { from: gateway, to: redis, port: 6379 }
+  - { from: order-service, to: product-service, port: 3002 }
+  - { from: user-service, to: postgres, port: 5432 }
+  - { from: product-service, to: postgres, port: 5432 }
+  - { from: order-service, to: postgres, port: 5432 }
+  - { from: notification-service, to: postgres, port: 5432 }
+  - { from: user-service, to: redis, port: 6379 }
+  - { from: product-service, to: redis, port: 6379 }
+  - { from: order-service, to: redis, port: 6379 }
+  - { from: notification-service, to: redis, port: 6379 }

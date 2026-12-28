@@ -1,0 +1,70 @@
+# 1. Deny everything, in both directions, for every pod in the namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# 2. Everyone may resolve names.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# 3. Only the ingress controller may reach the gateway from outside the namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-gateway
+spec:
+  podSelector:
+    matchLabels: { app: gateway }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Values.ingress.controllerNamespace }} }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: traefik }
+      ports: [{ protocol: TCP, port: 8080 }]
+{{- range .Values.flows }}
+---
+# 4. {{ .from }} -> {{ .to }}: the caller may send, and the receiver may accept.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .from }}-to-{{ .to }}-egress
+spec:
+  podSelector:
+    matchLabels: { app: {{ .from }} }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: {{ .to }} } } }]
+      ports: [{ protocol: TCP, port: {{ .port }} }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .from }}-to-{{ .to }}-ingress
+spec:
+  podSelector:
+    matchLabels: { app: {{ .to }} }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: {{ .from }} } } }]
+      ports: [{ protocol: TCP, port: {{ .port }} }]
+{{- end }}
